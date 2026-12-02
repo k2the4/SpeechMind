@@ -3,10 +3,24 @@ from unittest.mock import patch
 
 import numpy as np
 
-from utils.audio_utils import prepare_audio_paths
+from utils.audio_utils import prepare_audio_paths, preprocess_with_quality
 
 
 class AudioPreparationTests(unittest.TestCase):
+    @patch("utils.audio_utils.analyze_audio_quality")
+    @patch("utils.audio_utils.load_audio")
+    def test_voice_training_preprocessing_matches_voice_inference(
+        self, mocked_load, mocked_quality
+    ):
+        raw = np.asarray([0.35, -0.2, 0.45, 0.1], dtype=np.float32)
+        mocked_load.side_effect = [raw.copy(), raw.copy()]
+        mocked_quality.return_value = {"status": "good"}
+
+        training_audio, _ = preprocess_with_quality("sample.wav")
+        voice_audio, _asr_audio, _ = prepare_audio_paths("sample.wav")
+
+        np.testing.assert_allclose(training_audio, voice_audio, atol=1e-6)
+
     @patch("utils.audio_utils.analyze_audio_quality")
     @patch("utils.audio_utils.load_audio")
     def test_asr_gets_dc_corrected_copy_while_voice_keeps_original(

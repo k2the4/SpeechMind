@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
+from utils.huggingface_cache import cached_model_snapshot
 
 
 def has_mixed_devanagari_latin(text: str) -> bool:
@@ -44,7 +45,7 @@ class SrotaASRProvider:
         self,
         project_root: str | Path | None = None,
         startup_timeout: float = 300.0,
-        request_timeout: float = 180.0,
+        request_timeout: float = 900.0,
         python_executable: str | Path | None = None,
         worker_script: str | Path | None = None,
         model_name: str | None = None,
@@ -124,6 +125,14 @@ class SrotaASRProvider:
         worker_env = os.environ.copy()
         worker_env["PYTHONIOENCODING"] = "utf-8:backslashreplace"
         worker_env["PYTHONUTF8"] = "1"
+        if cached_model_snapshot(
+            self.model_name, ("config.json", "model.safetensors")
+        ) is not None:
+            # The worker is isolated and uses the already-installed model when
+            # complete local assets exist. Avoid network metadata retries that
+            # can stall a cold ASR request when connectivity is unavailable.
+            worker_env.setdefault("HF_HUB_OFFLINE", "1")
+            worker_env.setdefault("TRANSFORMERS_OFFLINE", "1")
         self.stderr_log_path.parent.mkdir(parents=True, exist_ok=True)
         self._stderr_handle = self.stderr_log_path.open(
             "a", encoding="utf-8", errors="replace"

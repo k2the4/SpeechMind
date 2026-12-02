@@ -497,6 +497,15 @@ def main() -> int:
                 "reference_transcript": row["reference_transcript"],
                 "reference_script": script_class(row["reference_transcript"]),
                 "production_model": row.get("asr_model", ""),
+                "production_language": row.get("detected_language", ""),
+                "production_language_detection_score": row.get("language_detection_score", ""),
+                "production_language_source": row.get("language_source", ""),
+                "production_requested_model": row.get("asr_requested_model", ""),
+                "production_fallback": row.get("asr_fallback", ""),
+                "production_fallback_reason": row.get("asr_fallback_reason", ""),
+                "production_candidate_model": row.get("asr_candidate_model", ""),
+                "production_candidate_inference_seconds": row.get("asr_candidate_inference_seconds", ""),
+                "production_candidate_worker_request_seconds": row.get("asr_candidate_worker_request_seconds", ""),
                 "production_hypothesis": row.get("production_hypothesis", ""),
             }
 
@@ -720,7 +729,9 @@ def main() -> int:
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         print("\n[PairedASR] Benchmark complete.")
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        # Keep the Windows console output portable when transcripts contain
+        # scripts that cannot be encoded by its active legacy code page.
+        print(json.dumps(summary, ensure_ascii=True, indent=2))
         return 0
     except Exception as error:
         print(f"\n[PairedASR] ERROR: {type(error).__name__}: {error}")

@@ -83,6 +83,19 @@ the timed `model.transcribe` call. Diagnostics expose
 and `asr_candidate_worker_request_seconds`. The inference field now excludes
 first-load model initialization.
 
+Each ASR response also includes `asr_timing_breakdown`, with per-request
+language detection, Srota probe, Srota initialization/inference, IndicConformer
+initialization/inference, Whisper inference, router/preparation overhead and
+total time. The optional Srota tail scout's language-detection time is reported
+separately from the primary language-detection pass. Whisper initialization is
+recorded separately because that model is loaded when the recognizer is
+created. `srota_probe_seconds` is the complete
+probe wall time; Srota initialization and inference are components of that
+wall time and must not be added to it again. Rejected Srota candidates remain
+visible as `asr_srota_probe` so a route falling back to IndicConformer does not
+hide the cost of the discarded candidate. The manifest evaluation runner
+persists these fields in each prediction row.
+
 The IndicTrans2 WSL worker reports initialization, input preparation, sequence
 generation, postprocessing and complete worker-request time separately:
 `translator_initialization_seconds`, `translator_preparation_seconds`,
@@ -106,6 +119,42 @@ language-identification model; unknown terms may remain `und`.
 - **Stable disagreement:** When both branches produce stable but different labels, the system does not manufacture a combined emotion.
 
 All model scores and fusion weights remain uncalibrated until validated on paired, held-out Indian-language speech with human emotion annotations. Emotion output is descriptive and is not a diagnosis.
+
+### Voice-model preprocessing alignment
+
+Voice inference passes the decoded mono 16 kHz waveform after peak normalization;
+it does not apply the ASR branch's DC-offset correction. The voice training
+feature extractor now uses the same normalized voice waveform and records the
+`shared_audio_utils_mono16_voice_original_peak_normalize_v3` preprocessing
+version. The existing checkpoint and its metadata were preserved. Its metadata
+still records the older `trim25` version string, and its historical training
+feature path used the ASR preprocessing helper. Do not treat its prior
+validation/test metrics as a production-matched estimate until it is evaluated
+with the current inference preprocessing. No checkpoint was retrained or
+replaced for this correction.
+
+The production-matched evaluation was run on all 1,475 available CREMA-D test
+clips from 18 held-out speakers (no missing audio or inference failures). The
+raw classifier reached 64.68% accuracy and 0.648 macro-F1 across the six
+observed acted-English labels. Under the existing, uncalibrated 0.05 ambiguity
+margin, coverage was 93.08%, accuracy on covered clips was 66.79%, and macro-F1
+on covered clips was 0.668 (0.645 when abstentions count as misses). Per-class
+F1 was anger 0.715, disgust 0.593, fear 0.582, joy 0.667, neutral 0.740, and
+sadness 0.591. Historical cached-feature scores on this same test split were
+64.00% accuracy and 0.641 macro-F1; the current inference preprocessing is
+0.68 percentage points higher on accuracy and 0.66 points higher on macro-F1.
+This comparison isolates an input-preprocessing difference for the existing
+checkpoint; it is not evidence of a newly trained model or natural Indian or
+Hinglish emotion accuracy. The RAVDESS test audio was unavailable locally, so
+these production-path results cover CREMA-D only.
+
+On this CPU run, model initialization took 1.99 seconds; median per-clip
+preprocessing and inference were 0.010 and 0.174 seconds, respectively, with
+median combined sample time 0.185 seconds (reported empirical p95 0.233
+seconds). These measurements indicate voice inference is not the dominant
+latency cost in the measured end-to-end flow. The evaluation artifacts,
+including per-clip predictions and confusion matrices, are saved under
+`data/benchmarks/voice_emotion_production_preprocessing/run-20261201-crema-prod-v1/`.
 
 ## Local CPU runtime tuning and diagnostics
 

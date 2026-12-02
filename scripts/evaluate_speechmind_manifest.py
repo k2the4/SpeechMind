@@ -29,8 +29,10 @@ from scripts.asr_metrics import aggregate_error_counts, error_counts_multi_refer
 
 REQUIRED_COLUMNS = {"audio_path", "transcript", "speaker_id", "split"}
 OPTIONAL_COLUMNS = {
-    "dataset", "age_group", "language", "reference_meaning_en", "emotion_label"
+    "dataset", "age_group", "language", "reference_meaning_en",
+    "text_emotion_label", "voice_emotion_label"
 }
+VALID_EMOTIONS = ("anger", "disgust", "fear", "joy", "sadness", "surprise", "neutral")
 EMOTION_ALIASES = {
     "happy": "joy",
     "happiness": "joy",
@@ -40,7 +42,6 @@ EMOTION_ALIASES = {
     "disgusted": "disgust",
     "surprised": "surprise",
 }
-ABSTAIN_LABELS = {"", "uncertain", "unavailable", "unknown", "abstain"}
 
 
 def read_manifest(path: Path, split: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
@@ -205,52 +206,134 @@ def canonical_emotion(label: Any) -> str:
     return EMOTION_ALIASES.get(value, value)
 
 
-def classification_metrics(rows: list[dict], prediction_key: str) -> dict | None:
-    """Report coverage, covered accuracy, all-row accuracy and macro-F1."""
-    labelled = [
-        row for row in rows
-        if str(row.get("emotion_label") or "").strip()
-    ]
-    if not labelled:
-        return None
+def classification_metrics(
+    rows: list[dict], prediction_key: str, gold_key: str
+) -> dict | None:
+    """Score valid annotations only; invalid predictions are abstentions."""
+    valid = []
+    missing_gold = unknown_gold = 0
+    for row in rows:
+        raw_gold = str(row.get(gold_key) or "").strip()
+        if not raw_gold:
+            missing_gold += 1
+            continue
+        truth = canonical_emotion(raw_gold)
+        if truth not in VALID_EMOTIONS:
+            unknown_gold += 1
+            continue
+        prediction = canonical_emotion(row.get(prediction_key))
+        valid.append((truth, prediction))
+    if not valid:
+        return {
+            "labelled_samples": 0,
+            "excluded_missing_gold_samples": missing_gold,
+            "excluded_unknown_gold_samples": unknown_gold,
+            "covered_samples": 0,
+            "abstained_samples": 0,
+            "excluded_samples": missing_gold + unknown_gold,
+            "coverage": None,
+            "accuracy_on_covered_samples": None,
+            "macro_f1_on_covered_samples": None,
+            "macro_f1_with_abstentions_as_misses": None,
+            "labels_in_gold": [],
+            "per_class": {},
+            "confusion_matrix": {},
+            "abstentions_by_gold_class": {},
+            "status": "not_scored_no_valid_gold_labels",
+            "note": "Missing/unknown gold labels are excluded. Unsupported predictions count as abstentions.",
+        }
 
-    normalized = [
-        (
-            canonical_emotion(row.get("emotion_label")),
-            canonical_emotion(row.get(prediction_key)),
+    covered = [(truth, pred) for truth, pred in valid if pred in VALID_EMOTIONS]
+    gold_labels = sorted({truth for truth, _ in valid})
+    covered_labels = sorted({label for pair in covered for label in pair})
+    per_class = {}
+    covered_f1_values = []
+    all_f1_values = []
+    matrix = {truth: {pred: 0 for pred in VALID_EMOTIONS} for truth in gold_labels}
+    abstentions_by_gold = {label: 0 for label in gold_labels}
+    correct = 0
+    for truth, pred in valid:
+        if pred not in VALID_EMOTIONS:
+            abstentions_by_gold[truth] += 1
+            continue
+        matrix[truth][pred] += 1
+        correct += truth == pred
+    for label in sorted(set(gold_labels) | set(covered_labels)):
+        tp = sum(t == label and p == label for t, p in covered)
+        fp = sum(t != label and p == label for t, p in covered)
+        support = sum(t == label for t, _ in valid)
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / support if support else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        per_class[label] = {"support": support, "precision": precision, "recall": recall, "f1": f1}
+        all_f1_values.append(f1)
+        covered_support = sum(t == label for t, _ in covered)
+        covered_recall = tp / covered_support if covered_support else 0.0
+        covered_f1 = (
+            2 * precision * covered_recall / (precision + covered_recall)
+            if precision + covered_recall else 0.0
         )
-        for row in labelled
-    ]
-    covered = [(truth, pred) for truth, pred in normalized if pred not in ABSTAIN_LABELS]
-    correct_covered = sum(truth == pred for truth, pred in covered)
-    correct_all = sum(truth == pred for truth, pred in normalized)
-    labels = sorted({label for pair in covered for label in pair})
-    f1_values = []
-    for label in labels:
-        tp = sum(truth == label and pred == label for truth, pred in covered)
-        fp = sum(truth != label and pred == label for truth, pred in covered)
-        fn = sum(truth == label and pred != label for truth, pred in covered)
-        denominator = (2 * tp) + fp + fn
-        f1_values.append((2 * tp / denominator) if denominator else 0.0)
-
-    total = len(labelled)
+        if label in covered_labels:
+            covered_f1_values.append(covered_f1)
     return {
-        "labelled_samples": total,
+        "labelled_samples": len(valid),
+        "excluded_missing_gold_samples": missing_gold,
+        "excluded_unknown_gold_samples": unknown_gold,
         "covered_samples": len(covered),
-        "abstained_samples": total - len(covered),
-        "coverage": len(covered) / total,
-        "accuracy_all_labelled_samples": correct_all / total,
-        "accuracy_on_covered_samples": (
-            correct_covered / len(covered) if covered else None
-        ),
-        "macro_f1_on_covered_samples": (
-            statistics.mean(f1_values) if f1_values else None
-        ),
-        "labels_in_covered_sample": labels,
-        "note": (
-            "Coverage and accuracy are separate. Uncertain/unavailable outputs "
-            "count as abstentions and are incorrect for all-sample accuracy."
-        ),
+        "abstained_samples": len(valid) - len(covered),
+        "excluded_samples": missing_gold + unknown_gold,
+        "coverage": len(covered) / len(valid),
+        "accuracy_on_covered_samples": correct / len(covered) if covered else None,
+        "macro_f1_on_covered_samples": statistics.mean(covered_f1_values) if covered_f1_values else None,
+        "macro_f1_with_abstentions_as_misses": statistics.mean(all_f1_values) if all_f1_values else None,
+        "labels_in_gold": gold_labels,
+        "per_class": per_class,
+        "confusion_matrix": matrix,
+        "abstentions_by_gold_class": abstentions_by_gold,
+        "note": "Missing/unknown gold labels are excluded. Unsupported predictions count as abstentions.",
+    }
+
+
+def fusion_comparison_metrics(rows: list[dict]) -> dict:
+    """Compare branches on identical rows with both valid gold annotations."""
+    paired = [row for row in rows if (
+        canonical_emotion(row.get("text_emotion_label")) in VALID_EMOTIONS
+        and canonical_emotion(row.get("voice_emotion_label")) in VALID_EMOTIONS
+    )]
+    if not paired:
+        paired_missing = sum(
+            not str(row.get("text_emotion_label") or "").strip()
+            or not str(row.get("voice_emotion_label") or "").strip()
+            for row in rows
+        )
+        paired_unknown = sum(
+            bool(str(row.get("text_emotion_label") or "").strip())
+            and bool(str(row.get("voice_emotion_label") or "").strip())
+            and (
+                canonical_emotion(row.get("text_emotion_label")) not in VALID_EMOTIONS
+                or canonical_emotion(row.get("voice_emotion_label")) not in VALID_EMOTIONS
+            )
+            for row in rows
+        )
+        return {
+            "paired_samples": 0,
+            "excluded_missing_gold_samples": paired_missing,
+            "excluded_unknown_gold_samples": paired_unknown,
+            "status": "not_scored_no_paired_text_voice_gold_labels",
+        }
+    return {
+        "paired_samples": len(paired),
+        "text_gold": {
+            "text_only": classification_metrics(paired, "text_emotion", "text_emotion_label"),
+            "voice_only": classification_metrics(paired, "voice_emotion", "text_emotion_label"),
+            "fusion": classification_metrics(paired, "overall_emotion", "text_emotion_label"),
+        },
+        "voice_gold": {
+            "text_only": classification_metrics(paired, "text_emotion", "voice_emotion_label"),
+            "voice_only": classification_metrics(paired, "voice_emotion", "voice_emotion_label"),
+            "fusion": classification_metrics(paired, "overall_emotion", "voice_emotion_label"),
+        },
+        "note": "All three predictions are scored on the same paired rows for each target; fusion is not assumed to improve performance.",
     }
 
 
@@ -389,7 +472,8 @@ def run_evaluation(
             translation_metric_rows.append(translation_score)
 
         timings = result.get("timings_sec") or {}
-        emotion_label = canonical_emotion(row.get("emotion_label"))
+        text_emotion_label = canonical_emotion(row.get("text_emotion_label"))
+        voice_emotion_label = canonical_emotion(row.get("voice_emotion_label"))
         prediction_row = {
             "dataset": row["dataset"],
             "split": row["split"],
@@ -404,7 +488,17 @@ def run_evaluation(
             "asr_wer": asr_score["wer"],
             "asr_cer": asr_score["cer"],
             "detected_language": result.get("language", ""),
+            "language_detection_score": result.get("language_detection_score"),
+            "language_source": result.get("language_source", ""),
             "asr_model": result.get("asr_model", ""),
+            "asr_requested_model": result.get("asr_requested_model", ""),
+            "asr_fallback": result.get("asr_fallback", False),
+            "asr_fallback_reason": result.get("asr_fallback_reason", ""),
+            "asr_candidate_model": result.get("asr_candidate_model", ""),
+            "asr_candidate_inference_seconds": result.get("asr_candidate_inference_seconds"),
+            "asr_candidate_worker_request_seconds": result.get("asr_candidate_worker_request_seconds"),
+            "asr_srota_probe": result.get("asr_srota_probe"),
+            "asr_timing_breakdown": result.get("asr_timing_breakdown", {}),
             "asr_context_terms": result.get("asr_context_terms", ""),
             "asr_context_source": result.get("asr_context_source", ""),
             "reference_meaning_en": reference_meaning,
@@ -412,8 +506,8 @@ def run_evaluation(
             "meaning_en_available": result.get("meaning_en_available", False),
             "translation_wer": translation_score["wer"] if translation_score else None,
             "translation_cer": translation_score["cer"] if translation_score else None,
-            "gold_emotion": emotion_label,
-            "emotion_label": emotion_label,
+            "text_emotion_label": text_emotion_label,
+            "voice_emotion_label": voice_emotion_label,
             "asr_metrics": asr_score,
             "text_emotion": result.get("text_emotion", ""),
             "voice_emotion": result.get("voice_emotion", ""),
@@ -494,11 +588,12 @@ def run_evaluation(
             }
         ),
         "emotion": {
-            "voice": classification_metrics(prediction_rows, "voice_emotion"),
-            "text": classification_metrics(prediction_rows, "text_emotion"),
+            "voice": classification_metrics(prediction_rows, "voice_emotion", "voice_emotion_label"),
+            "text": classification_metrics(prediction_rows, "text_emotion", "text_emotion_label"),
+            "fusion_comparison": fusion_comparison_metrics(prediction_rows),
             "note": (
-                "Scored only when gold emotion_label is supplied. Voice and text "
-                "metrics are separate; uncertain/unavailable predictions are abstentions."
+                "Text and voice branches use their separate gold-label columns. "
+                "Fusion comparisons use only paired rows and do not imply superiority."
             ),
         },
         "performance": {
@@ -519,7 +614,9 @@ def run_evaluation(
             "asr_scored": bool(asr_metric_rows),
             "translation_scored": bool(translation_metric_rows),
             "emotion_scored": any(
-                str(row.get("emotion_label") or "").strip() for row in selected
+                canonical_emotion(row.get(key)) in VALID_EMOTIONS
+                for row in selected
+                for key in ("text_emotion_label", "voice_emotion_label")
             ),
             "speaker_disjoint": split_report["speaker_disjoint_from_manifest_train_validation"]
             if split_report["training_validation_rows_in_manifest"] else None,

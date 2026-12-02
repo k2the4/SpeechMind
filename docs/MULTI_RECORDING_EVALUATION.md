@@ -38,9 +38,10 @@ Optional columns:
 | `age_group` | Optional subgroup such as adult/children |
 | `language` | Optional subgroup such as hi, en or hinglish |
 | `reference_meaning_en` | Human-reviewed English meaning for translation scoring |
-| `emotion_label` | Human gold emotion label for voice/text branch evaluation |
+| `text_emotion_label` | Human gold emotion label for emotion inferred from the transcript |
+| `voice_emotion_label` | Human gold emotion label for emotion inferred from the original audio |
 
-A blank `reference_meaning_en` or `emotion_label` means that task is **not scored** for that row. Do not fill these columns with model-generated text or model-predicted emotion and then treat them as ground truth. A blank reference is not an invitation to infer one.
+A blank `reference_meaning_en`, `text_emotion_label`, or `voice_emotion_label` means that task is **not scored** for that row. Do not fill these columns with model-generated text or model-predicted emotion and then treat them as ground truth. Unknown gold labels are excluded and counted; unsupported predictions are abstentions. Do not use the legacy `emotion_label` column: it cannot identify which branch the human label evaluates.
 
 A starter file is available at `docs/evaluation_manifest_template.csv`. Keep audio and full datasets out of Git.
 
@@ -56,7 +57,7 @@ Important: manifest-level speaker separation does not prove that a pretrained/fi
 
 - **ASR:** micro WER/CER are computed over reference token/character totals. Scores are also broken down by dataset and age/language stratum. Multi-reference rows use the existing alternative-aware metric helper.
 - **English meaning:** WER/CER are reported only for rows with human-reviewed `reference_meaning_en`. HiACC does not provide those English meaning references, so the standard HiACC run will report translation as not scored. It still records whether translation ran and its timing per clip.
-- **Emotion:** voice and text outputs are evaluated separately only when `emotion_label` is supplied. The report separates coverage, abstentions, accuracy on covered predictions and accuracy across all labelled rows. An `uncertain` output is an abstention, not a correct guess.
+- **Emotion:** text predictions are scored against `text_emotion_label`; voice predictions are scored against `voice_emotion_label`. The report includes exclusions, coverage, abstentions, covered accuracy, per-class precision/recall/F1, macro-F1, and a confusion matrix. Unknown/missing gold labels are excluded. Unsupported predictions are abstentions, not incorrect class guesses. When both gold labels are available, text-only, voice-only, and fused predictions are compared on the same paired rows against each target label; fusion is not presumed better.
 - **Latency:** model initialization is separated from per-recording stage timings. The summary reports median and mean stage time across successful runs; compare warm runs on the same machine.
 - **Failures:** a pipeline failure is retained in the predictions file and an empty ASR hypothesis is scored against the reference, rather than silently dropping a difficult clip.
 

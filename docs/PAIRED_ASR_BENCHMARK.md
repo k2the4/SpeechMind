@@ -52,6 +52,12 @@ The benchmark writes:
 - `data/hiacc/benchmarks/paired_asr/predictions.csv`: reference, all candidate hypotheses, per-model status, per-clip WER/CER and timings.
 - `data/hiacc/benchmarks/paired_asr/summary.json`: micro WER/CER, adult/children and reference-script subgroup metrics, paired wins/ties/losses against the production-router transcript, model initialization and latency.
 
+When the source full-pipeline predictions were created by the current evaluator,
+the paired rows also preserve the production route's detected language and
+score, language-source/route field, requested and selected models, fallback
+status/reason, and Srota candidate timings. Older input reports do not contain
+these fields; rerun the full-pipeline evaluator to capture them.
+
 The Srota auto-context vs native comparison is especially important: it tells us whether the 3-second Whisper scout is worth its latency for the measured accuracy change.
 
 ## First paired run findings (20 clips)
@@ -68,6 +74,37 @@ The production router selected IndicConformer on 7 of 8 Devanagari-only clips, S
 The first context scout produced no allow-listed terms on any clip (14 tails were classified non-English, 4 had no allow-listed terms, 2 were too short). Auto-context and native Srota hypotheses were therefore identical on all 20 clips. The scout's median was 5.00 seconds, mean 9.53 seconds, 90th percentile 21.91 seconds and maximum 46.69 seconds. This was unnecessary overhead for this sample. The implementation now runs a fast tail-language check first and only transcribes confidently English tails; the paired benchmark also reuses a single Srota call when context is empty. A subsequent paired run is required to measure the real latency reduction.
 
 These results are an in-domain HiACC diagnostic, not unseen-speaker evidence: HiACC's released train/validation/test splits share speakers according to the dataset/model documentation. Do not generalize the 20-clip values to all Indian speakers or languages.
+
+## Second paired run findings (40 clips)
+
+The saved run `data/hiacc/benchmarks/paired_asr/run-20261201T154836Z/` used
+40 clips from 40 speakers. The source full-pipeline manifest reported overlap
+for all 44 evaluation speakers against its train/validation rows, with zero
+unseen speakers; this remains diagnostic evidence only.
+
+- Direct Srota: 18.23% micro WER / 8.08% micro CER (76 word errors / 417 reference words).
+- Versus the historical router on identical clips: 10 clips better, 5 worse, 25 tied; mean per-clip WER delta -0.0949.
+- Srota native-context and auto-context hypotheses were identical on all 40 clips. Median inference was 5.12 seconds; including the context scout, effective median was 7.70 seconds.
+- By the production model recorded for each clip, router vs direct-Srota micro WER was: IndicConformer 14.29% vs 15.31% (9 clips); Qwen Hinglish 21.99% vs 21.58% (21 clips); Whisper-small 46.15% vs 11.54% (10 clips).
+
+The Whisper-routed subgroup accounts for most of the aggregate gap in this sample. The saved prediction rows do not include the complete routing decision trace (language probabilities, probe outcome, or fallback reason), so they do not establish why those clips reached Whisper or whether a routing adjustment generalizes. Do not change production routing from this overlapping-speaker result. The next measurable step is to preserve those decision fields in the benchmark and run the same paired analysis on a speaker-disjoint, human-reviewed Hinglish set.
+
+## IndicVoices Hindi paired diagnostic (20 clips)
+
+The existing IndicVoices `valid` sample contains 100 recordings from 100
+distinct speakers. A bounded paired Srota comparison was run on 20 speakers
+from that sample and compared with the saved `auto` predictions on the same
+clips. Results are in
+`data/indicvoices/hindi/valid_sample/benchmarks/paired_srota/run-20261201-releasepass20/`.
+
+- Historical router: 22.70% micro WER / 13.88% CER.
+- Direct Srota: 37.07% micro WER / 27.95% CER, with all 20 calls successful.
+- The router selected IndicConformer on 15 clips (17.59% WER) and Whisper-small on 5 (60.98% WER). On those same groups Srota scored 38.11% and 29.27% WER, respectively.
+- Srota's mean clip-level delta favored it on some short clips, but its aggregate error count was substantially worse; do not use the mean clip delta as a substitute for micro WER.
+- All references were Devanagari except one mixed-script row. Srota had 51.33% WER on the five 60+ clips; the sample is too small for age conclusions.
+- Automatic context and native Srota produced identical hypotheses for all 20. Median inference was 7.98 seconds; effective latency including the scout was 10.06 seconds.
+
+This is a speaker-distinct sample within IndicVoices' validation set and provides a useful Hindi diagnostic. The ASR models' pretraining exposure to these speakers is unknown, so it is not proof of unseen-speaker model generalization. It does, however, show that replacing the Hindi specialist with Srota would regress this sample. Preserve the current specialist routing pending broader evaluation.
 
 
 ## Decision policy

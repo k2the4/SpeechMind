@@ -30,6 +30,6 @@ The hosted CPU configuration may take around a minute or more to process short H
 Audio-quality diagnostics and complete JSON result export are part of the app workflow. Automatic Whisper vocabulary scouting is opt-in, not enabled by default. Optional local Romanized-Hindi transliteration is documented in the routing guide.
 
 
-## Conversation intelligence
+## Optional customer-support review
 
 SpeechMind can use the Gemini API free tier (`gemini-3.5-flash-lite`) without downloading model weights. Set `GEMINI_API_KEY` before launching the app. Free-tier content may be used to improve Google products; do not send sensitive customer recordings. Ollama remains an optional offline alternative. Without either provider, deterministic analysis is used. See [docs/LOCAL_LLM_SETUP.md](docs/LOCAL_LLM_SETUP.md).

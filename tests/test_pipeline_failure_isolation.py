@@ -69,6 +69,22 @@ class FakeVoiceEmotion:
 
 
 class PipelineFailureIsolationTests(unittest.TestCase):
+    def test_failed_translation_does_not_echo_original_as_english_meaning(self):
+        pipeline = pipeline_module.SpeechMindPipeline.__new__(
+            pipeline_module.SpeechMindPipeline
+        )
+        pipeline.translator_enabled = True
+        with patch.object(
+            pipeline, "_get_translator", side_effect=PermissionError("WSL access denied")
+        ):
+            result = pipeline._translate(
+                "नमस्ते, मेरा payment pending है", {"language": "hi"}
+            )
+
+        self.assertFalse(result["available"])
+        self.assertEqual(result["text"], "")
+        self.assertIn("WSL access denied", result["error"])
+
     def _run_with_patched_components(
         self, asr_factory=FakeASR, text_factory=FakeTextEmotion,
         voice_factory=FakeVoiceEmotion

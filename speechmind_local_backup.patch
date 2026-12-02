@@ -1,0 +1,78 @@
+﻿diff --git a/SETUP_LOCAL_LLM.bat b/SETUP_LOCAL_LLM.bat
+index af8bd3e..074e204 100644
+--- a/SETUP_LOCAL_LLM.bat
++++ b/SETUP_LOCAL_LLM.bat
+@@ -1,10 +1,10 @@
+-@echo off
+-echo SpeechMind recommended setup uses the Gemini API free tier; Ollama is optional.
+-echo.
+-echo 1. Create a key at https://aistudio.google.com/app/apikey
+-echo 2. In PowerShell run: $env:GEMINI_API_KEY="YOUR_KEY"
+-echo 3. Start the app from that same PowerShell window:
+-echo    .\.venv\Scripts\python.exe -m streamlit run app.py
+-echo.
+-echo No Ollama install or model download is needed for Gemini.
+-pause
++@echo off
++echo SpeechMind recommended setup uses the Gemini API free tier; Ollama is optional.
++echo.
++echo 1. Create a key at https://aistudio.google.com/app/apikey
++echo 2. In PowerShell run: $env:GEMINI_API_KEY="YOUR_KEY"
++echo 3. Start the app from that same PowerShell window:
++echo    .\.venv\Scripts\python.exe -m streamlit run app.py
++echo.
++echo No Ollama install or model download is needed for Gemini.
++pause
+diff --git a/app.py b/app.py
+index 34eb531..ccb91c1 100644
+--- a/app.py
++++ b/app.py
+@@ -78,7 +78,7 @@ if audio_source is not None:
+     st.audio(audio_source)
+     analysis_mode = st.radio(
+         "Processing mode",
+-        ["Fast support case intake", "Full SpeechMind analysis"],
++        ["Full SpeechMind analysis", "Fast support case intake"],
+         horizontal=True,
+         help=(
+             "Fast mode runs the existing ASR and support-case extraction, while skipping "
+diff --git a/models/asr.py b/models/asr.py
+index e52b135..75a1398 100644
+--- a/models/asr.py
++++ b/models/asr.py
+@@ -38,6 +38,7 @@ MIN_WHISPER_LANGUAGE_LOCK_SCORE = 0.70
+ # High-confidence English is probed only when its Whisper transcript suggests
+ # Hinglish. The detector score is not a calibrated probability.
+ MIN_SROTA_PROBE_ENGLISH_SCORE = 0.90
++MAX_SROTA_ROUTED_SECONDS = 120.0
+ INDIC_LANGUAGES = {
+     "as": "Assamese", "bn": "Bengali", "brx": "Bodo", "doi": "Dogri",
+     "gu": "Gujarati", "hi": "Hindi", "kn": "Kannada", "kok": "Konkani",
+@@ -216,11 +217,11 @@ class SpeechRecognizer:
+         if not srota_supports_duration(
+             int(audio_numpy.size),
+             sample_rate=16000,
+-            max_seconds=SrotaASRProvider.MAX_CLIP_SECONDS,
++            max_seconds=MAX_SROTA_ROUTED_SECONDS,
+         ):
+             print(
+-                "[ASR] Skipping Srota for this clip only: current worker limit "
+-                "is 30 seconds. Existing specialist routing will handle it."
++                "[ASR] Skipping Srota for this clip only: router safety limit "
++                "is 120 seconds. Existing specialist routing will handle it."
+             )
+             return None
+         try:
+diff --git a/models/srota_provider.py b/models/srota_provider.py
+index 04025a6..847412f 100644
+--- a/models/srota_provider.py
++++ b/models/srota_provider.py
+@@ -44,7 +44,7 @@ class SrotaASRProvider:
+         self,
+         project_root: str | Path | None = None,
+         startup_timeout: float = 300.0,
+-        request_timeout: float = 180.0,
++        request_timeout: float = 900.0,
+         python_executable: str | Path | None = None,
+         worker_script: str | Path | None = None,
+         model_name: str | None = None,

@@ -26,7 +26,7 @@ DEFAULT_DATA_DIR = os.environ.get("SPEECHMIND_RAVDESS_DIR", str(Path(__file__).r
 DEFAULT_CREMA_D_DIR = os.environ.get("SPEECHMIND_CREMA_D_DIR", str(Path(__file__).resolve().parents[1] / "data" / "crema_d" / "AudioWAV"))
 BASE_MODEL_NAME = "microsoft/wavlm-base-plus"
 SAMPLE_RATE = 16000
-PREPROCESSING_VERSION = "shared_audio_utils_mono16_trim25_peak_normalize_v2"
+PREPROCESSING_VERSION = "shared_audio_utils_mono16_voice_original_peak_normalize_v3"
 
 
 def parse_ravdess_filename(path):
@@ -125,7 +125,7 @@ def _cache_fingerprint(records):
 def extract_or_load_features(records,cache_path,force_rebuild=False):
     import torch
     from transformers import AutoFeatureExtractor,AutoModel
-    from utils.audio_utils import preprocess
+    from utils.audio_utils import preprocess_with_quality
     cache=Path(cache_path); cache.parent.mkdir(parents=True,exist_ok=True)
     fingerprint=_cache_fingerprint(records)
     if cache.is_file() and not force_rebuild:
@@ -148,7 +148,9 @@ def extract_or_load_features(records,cache_path,force_rebuild=False):
     encoder=AutoModel.from_pretrained(BASE_MODEL_NAME).to(device); encoder.eval()
     vectors=[]; start=time.perf_counter(); total=len(records)
     for i,row in enumerate(records,1):
-        waveform=preprocess(row["path"])
+        # Match inference: voice emotion uses the original decoded waveform
+        # after mono/resampling and peak normalization, without ASR DC correction.
+        waveform,_quality=preprocess_with_quality(row["path"])
         vectors.append(extract_wavlm_embedding(encoder,extractor,waveform,device))
         if i==1 or i%25==0 or i==total:
             elapsed=time.perf_counter()-start; rate=i/max(elapsed,1e-6)

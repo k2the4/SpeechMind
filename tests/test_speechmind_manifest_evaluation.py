@@ -96,19 +96,40 @@ class SpeechMindManifestEvaluationTests(unittest.TestCase):
         self.assertIn("adult", groups)
         self.assertIn("children", groups)
 
-    def test_emotion_metrics_report_abstention_separately_from_accuracy(self):
+    def test_emotion_metrics_separate_labels_exclusions_and_abstentions(self):
         rows = [
-            {"emotion_label": "joy", "voice_emotion": "joy"},
-            {"emotion_label": "fear", "voice_emotion": "uncertain"},
-            {"emotion_label": "anger", "voice_emotion": "sad"},
+            {"voice_emotion_label": "joy", "voice_emotion": "joy"},
+            {"voice_emotion_label": "fear", "voice_emotion": "uncertain"},
+            {"voice_emotion_label": "anger", "voice_emotion": "sad"},
+            {"voice_emotion_label": "fear", "voice_emotion": "not-a-supported-class"},
+            {"voice_emotion_label": "mystery", "voice_emotion": "anger"},
+            {"voice_emotion_label": "", "voice_emotion": "fear"},
         ]
-        result = classification_metrics(rows, "voice_emotion")
-        self.assertEqual(result["labelled_samples"], 3)
+        result = classification_metrics(rows, "voice_emotion", "voice_emotion_label")
+        self.assertEqual(result["labelled_samples"], 4)
         self.assertEqual(result["covered_samples"], 2)
-        self.assertEqual(result["abstained_samples"], 1)
-        self.assertAlmostEqual(result["coverage"], 2 / 3)
-        self.assertAlmostEqual(result["accuracy_all_labelled_samples"], 1 / 3)
+        self.assertEqual(result["abstained_samples"], 2)
+        self.assertEqual(result["excluded_missing_gold_samples"], 1)
+        self.assertEqual(result["excluded_unknown_gold_samples"], 1)
+        self.assertAlmostEqual(result["coverage"], 0.5)
         self.assertAlmostEqual(result["accuracy_on_covered_samples"], 0.5)
+        self.assertEqual(result["per_class"]["joy"]["support"], 1)
+        self.assertEqual(result["confusion_matrix"]["anger"]["sadness"], 1)
+
+    def test_fusion_compares_predictions_on_same_paired_gold_rows(self):
+        from scripts.evaluate_speechmind_manifest import fusion_comparison_metrics
+
+        result = fusion_comparison_metrics([{
+            "text_emotion_label": "joy", "voice_emotion_label": "sadness",
+            "text_emotion": "joy", "voice_emotion": "sadness", "overall_emotion": "uncertain",
+        }, {
+            "text_emotion_label": "unknown", "voice_emotion_label": "anger",
+            "text_emotion": "joy", "voice_emotion": "anger", "overall_emotion": "anger",
+        }])
+        self.assertEqual(result["paired_samples"], 1)
+        self.assertEqual(result["text_gold"]["text_only"]["accuracy_on_covered_samples"], 1.0)
+        self.assertEqual(result["text_gold"]["fusion"]["abstained_samples"], 1)
+        self.assertEqual(result["voice_gold"]["voice_only"]["accuracy_on_covered_samples"], 1.0)
 
     def test_full_runner_writes_asr_translation_emotion_and_timing_scores(self):
         import json
@@ -132,6 +153,10 @@ class SpeechMindManifestEvaluationTests(unittest.TestCase):
                     "overall_emotion": "joy",
                     "interpretation_status": "branch_agreement",
                     "asr_model": "fake-local-asr",
+                    "language_detection_score": 0.91,
+                    "language_source": "whisper_detection_srota_code_switch_probe",
+                    "asr_fallback": False,
+                    "asr_candidate_model": "srota-hinglish",
                     "timings_sec": {"asr": 1.0, "translation": 2.0},
                     "processing_time_sec": 3.0,
                 }
@@ -147,7 +172,8 @@ class SpeechMindManifestEvaluationTests(unittest.TestCase):
             manifest = root / "manifest.csv"
             fields = [
                 "audio_path", "transcript", "speaker_id", "split",
-                "dataset", "age_group", "reference_meaning_en", "emotion_label",
+                "dataset", "age_group", "reference_meaning_en",
+                "text_emotion_label", "voice_emotion_label",
             ]
             with manifest.open("w", encoding="utf-8", newline="") as handle:
                 writer = csv.DictWriter(handle, fieldnames=fields)
@@ -160,7 +186,8 @@ class SpeechMindManifestEvaluationTests(unittest.TestCase):
                     "dataset": "tiny-fixture",
                     "age_group": "adult",
                     "reference_meaning_en": "Hello world.",
-                    "emotion_label": "joy",
+                    "text_emotion_label": "joy",
+                    "voice_emotion_label": "sadness",
                 })
                 writer.writerow({
                     "audio_path": "train.wav",
@@ -183,19 +210,27 @@ class SpeechMindManifestEvaluationTests(unittest.TestCase):
 
             self.assertEqual(summary["asr"]["micro"]["wer"], 0.0)
             self.assertEqual(summary["translation"]["micro"]["wer"], 0.0)
-            self.assertEqual(summary["emotion"]["voice"]["accuracy_all_labelled_samples"], 1.0)
-            self.assertEqual(summary["emotion"]["text"]["accuracy_all_labelled_samples"], 1.0)
+            self.assertEqual(summary["emotion"]["voice"]["accuracy_on_covered_samples"], 0.0)
+            self.assertEqual(summary["emotion"]["text"]["accuracy_on_covered_samples"], 1.0)
+            self.assertEqual(summary["emotion"]["fusion_comparison"]["paired_samples"], 1)
             self.assertEqual(summary["performance"]["median_stage_timings"]["asr"]["median_seconds"], 1.0)
             self.assertTrue((output_dir / "predictions.csv").is_file())
             self.assertTrue((output_dir / "summary.json").is_file())
+            with (output_dir / "predictions.csv").open(encoding="utf-8-sig", newline="") as handle:
+                saved_prediction = next(csv.DictReader(handle))
+            self.assertEqual(saved_prediction["language_source"], "whisper_detection_srota_code_switch_probe")
+            self.assertEqual(saved_prediction["asr_candidate_model"], "srota-hinglish")
             saved = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["samples"]["successful_pipeline_runs"], 1)
 
     def test_no_gold_emotion_labels_means_not_scored(self):
-        self.assertIsNone(classification_metrics(
-            [{"emotion_label": "", "voice_emotion": "neutral"}],
+        result = classification_metrics(
+            [{"voice_emotion_label": "", "voice_emotion": "neutral"}],
             "voice_emotion",
-        ))
+            "voice_emotion_label",
+        )
+        self.assertEqual(result["status"], "not_scored_no_valid_gold_labels")
+        self.assertEqual(result["excluded_missing_gold_samples"], 1)
 
 
 if __name__ == "__main__":

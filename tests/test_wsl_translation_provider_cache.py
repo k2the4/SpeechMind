@@ -5,6 +5,12 @@ from models.wsl_translation_provider import WslIndicTransProvider
 
 
 class WslTranslationCacheTests(unittest.TestCase):
+    def test_wsl_command_output_removes_null_bytes(self):
+        self.assertEqual(
+            WslIndicTransProvider._clean_command_output("W\x00s\x00l\x00/E\x00_ACCESSDENIED\x00"),
+            "Wsl/E_ACCESSDENIED",
+        )
+
     def test_repeated_translation_uses_process_cache(self):
         provider = WslIndicTransProvider(project_root=".")
         request = Mock(return_value={

@@ -79,7 +79,9 @@ class WslIndicTransProvider:
             check=False,
         )
         if result.returncode != 0 or not result.stdout.strip():
-            detail = (result.stderr or result.stdout or "wslpath failed").strip()
+            detail = self._clean_command_output(
+                result.stderr or result.stdout or "wslpath failed"
+            )
             raise RuntimeError(
                 "Could not map the SpeechMind folder into WSL. "
                 "Open an Ubuntu WSL terminal once and complete first-time setup. "
@@ -87,6 +89,11 @@ class WslIndicTransProvider:
             )
         self._wsl_project_root = result.stdout.strip().splitlines()[-1]
         return self._wsl_project_root
+
+    @staticmethod
+    def _clean_command_output(value: str) -> str:
+        """Normalize WSL's UTF-16-looking output returned through a UTF-8 pipe."""
+        return str(value or "").replace("\x00", "").lstrip("\ufeff").strip()
 
     def _receive(self, timeout: float) -> dict[str, Any]:
         try:

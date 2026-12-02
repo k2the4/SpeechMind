@@ -44,6 +44,8 @@ class PairedASRBenchmarkTests(unittest.TestCase):
         self.assertIn('beam_size=1', source)
         self.assertIn('whisper_fast_hypothesis', source)
         self.assertIn('"whisper_fast": "whisper_fast_hypothesis"', source)
+        self.assertIn('"production_language_source": row.get("language_source", "")', source)
+        self.assertIn('"production_fallback_reason": row.get("asr_fallback_reason", "")', source)
 
     def test_reader_accepts_full_pipeline_prediction_schema(self):
         with tempfile.TemporaryDirectory() as directory:

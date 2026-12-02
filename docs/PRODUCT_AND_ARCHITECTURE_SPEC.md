@@ -5,20 +5,20 @@
 
 ## 1. Product objective
 
-SpeechMind is a multilingual **customer-support conversation intelligence** platform. It turns recorded support calls into evidence-backed, reviewable operational insights for support agents, quality reviewers, and team leads.
+SpeechMind is a standalone multilingual **speech and emotion analysis** product. It analyzes both the words spoken and the original voice, with Hindi, English, Hinglish, and code-switching as core use cases. Customer-support conversation intelligence is an optional application layer, not the product's primary workflow.
 
-The product is not merely speech-to-text and does not replace a human quality analyst. It must:
-1. Transcribe the conversation faithfully, preserving Hindi, English, Hinglish, and natural code-switching.
-2. Produce an English meaning separately without mutating the original transcript.
-3. identify the customer-support issue and relevant operational topic(s), with evidence spans or quoted transcript cues.
-4. Surface review signals such as a possibly unresolved issue, repeat contact, requested follow-up, escalation language, customer-reported impact, and agent commitments.
-5. Produce a concise case brief and structured next-step suggestions that are traceable to the conversation.
-6. Make uncertainty, missing audio/transcript evidence, unsupported language coverage, and model limitations visible.
-7. Aggregate reviewed call records into team-level trends only when records have been processed and stored with appropriate privacy controls.
+The default product must:
+1. Transcribe speech while preserving the original transcript.
+2. Identify supported languages and code-switching, and disclose uncertainty.
+3. Estimate emotion from the transcript and original voice as separate signals.
+4. Compare the two branches, show disagreement, and abstain when evidence is insufficient.
+5. Provide an English meaning separately where supported; translation never replaces the transcript.
+6. Show confidence limits, unsupported languages, model details, and processing information at an appropriate level.
+7. Export a reviewable result for the recording.
 
-The initial target workflow is simulated incoming-call intake followed by an executive-facing case preview. A customer can explain the issue naturally in a recording; SpeechMind prepares a transcript-grounded case brief, possible issue category, evidence, missing information, and suggested questions for the executive. Real telephony/IVR integration is the next phase. Automatic CRM updates, customer identity resolution, and autonomous case closure remain out of scope.
+Users must be able to upload a recording or use the existing recorder, inspect audio details and processing status, review the transcript prominently, inspect language spans and each emotion branch, see a cautious combined interpretation, and export results. Support topics, case briefs, and follow-up suggestions remain optional and disabled by default. Automatic CRM updates, customer identity resolution, and autonomous case closure are out of scope.
 
-SpeechMind must distinguish transcript evidence from model interpretation. It must not claim that a complaint is verified, that an issue is actually resolved, that a customer is objectively angry, or that an agent made a commitment unless the recording supports that statement. Vocal emotion is an experimental acoustic cue, not a reliable measure of a person's internal state.
+SpeechMind distinguishes transcript evidence from model interpretation. Emotion outputs are estimates of linguistic or vocal cues, not definitive statements about a person's internal state. Vocal emotion is experimental and must not be presented as a psychological diagnosis, lie detector, or validated measure of spontaneous Indian speech unless supported by appropriate evaluation.
 
 SpeechMind is not a medical, psychological, lie-detection, personality, or intent-diagnosis product.
 
@@ -35,34 +35,30 @@ Language selection is not a required input. The system should detect language an
 
 ## 3. User-facing experience
 
-1. Simulate an incoming customer call by uploading or recording the customer's natural-language explanation.
-2. Select fast case intake or full SpeechMind analysis. Fast intake skips translation and optional emotion inference for that run; full analysis preserves all existing branches.
-3. Review the executive case brief: possible issue category, what the customer reported, details explicitly found, missing information, and suggested questions.
-4. Inspect transcript evidence for every detected topic or service signal.
-5. Expand the original transcript, English meaning, language/code-switch details, audio quality, optional emotion analysis, and technical diagnostics when needed.
-6. Export the structured case report (JSON in the MVP).
-7. A human executive verifies the transcript and findings before acting. Heuristic output is never treated as ground truth.
+1. Upload an audio recording or record speech in the app.
+2. Review audio details and processing status.
+3. Review the original transcript, detected language, and language spans.
+4. Inspect text-based and voice-based emotion signals separately.
+5. Review branch agreement/disagreement and the combined interpretation only when available.
+6. Expand model limitations, uncertainty, and technical diagnostics when needed.
+7. Copy the transcript or export the structured analysis (JSON).
+8. Optionally request a separate customer-support review; it is off by default.
 
-The original transcript must never be overwritten by translation, transliteration, cleanup, or summarization. Preserve the audio and transcript as the source of truth. Keep original transcript, English meaning, detected topics, evidence cues, service signals, and recommendations as distinct fields.
+The original transcript must never be overwritten by translation, transliteration, cleanup, or summarization. Preserve it as a first-class result, and keep English meaning and each emotion branch distinct. Support-review findings and recommendations belong to the optional application layer.
 
 ## 4. Target processing architecture
 
 Audio input
--> Decode and audio-quality diagnostics
+-> Decode once; measure audio quality; prepare independent ASR and voice waveforms
 -> Automatic ASR and language/code-switch identification
--> Immutable original transcript + timestamps/language spans + ASR diagnostics
--> English meaning generation (separate, with route/method disclosure)
--> Parallel analysis:
-   A. Support issue/topic detection and transcript evidence extraction
-   B. Service-signal detection (repeat contact, follow-up, escalation, unresolved wording, commitments)
-   C. Text/semantic cues from original transcript
-   D. Optional vocal/acoustic cues from audio
--> Evidence and uncertainty validation
--> Case brief + suggested next actions
--> Human-reviewable case report + JSON export
--> (Later phase) privacy-controlled multi-call aggregation and team dashboard
+-> Immutable original transcript + language spans + ASR diagnostics
+-> Separate English meaning generation where supported
+-> Parallel text emotion, original-audio voice emotion, and translation
+-> Reliability-aware comparison/fusion with uncertainty and abstention
+-> Human-reviewable speech-analysis result + JSON export
+-> (Optional) separate customer-support review using transcript evidence
 
-Conversation intelligence must not depend on an emotion label. Topic and service-signal outputs must remain available when emotion models are unsupported or unavailable. Each finding should carry its source evidence, method, and review status. Translation may assist analysis but must not be treated as ground truth when the translation route is uncertain.
+The core speech-analysis path must remain useful if translation or either emotion branch is unavailable. Optional support findings must cite transcript evidence and remain separate from the core model outputs.
 
 ## 5. Component responsibilities
 

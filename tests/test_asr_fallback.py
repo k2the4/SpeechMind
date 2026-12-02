@@ -45,9 +45,10 @@ class IndicConformerFallbackTests(unittest.TestCase):
 
     def test_automatic_indic_route_uses_fallback_wrapper(self):
         self.assertIn(
-            "return self._indic_result_with_whisper_fallback(",
+            "result = self._indic_result_with_whisper_fallback(",
             self.source,
         )
+        self.assertIn("return result", self.source)
 
 
 if __name__ == "__main__":

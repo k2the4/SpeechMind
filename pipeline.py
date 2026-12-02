@@ -118,7 +118,9 @@ class SpeechMindPipeline:
             else:
                 route["error"] = transliteration["error"]
         result = {
-            "text": transcript, "available": False, "source": None,
+            # Keep unavailable translations empty; the original transcript has
+            # its own field and must never masquerade as English meaning.
+            "text": "", "available": False, "source": None,
             "source_language": route["source_language"], "method": route["method"],
             "note": route["note"], "error": route["error"], "duration_sec": 0.0,
             "cache_used": None, "translation_input_text": translation_text,
@@ -418,6 +420,8 @@ class SpeechMindPipeline:
             "asr_candidate_worker_request_seconds": asr_result.get(
                 "asr_candidate_worker_request_seconds"
             ),
+            "asr_srota_probe": asr_result.get("asr_srota_probe"),
+            "asr_timing_breakdown": asr_result.get("asr_timing_breakdown", {}),
             "asr_context_terms": asr_result.get("asr_context_terms", ""),
             "asr_context_source": asr_result.get("asr_context_source", "none"),
             "asr_context_probe_seconds": asr_result.get(

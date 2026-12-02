@@ -24,8 +24,26 @@ class FinalAppPolicyTests(unittest.TestCase):
         self.assertIn("include_emotion=not fast_case_mode", self.app)
         self.assertIn("include_translation=not fast_case_mode", self.app)
         self.assertNotIn("pipeline.prepare(tmp_path)", self.app)
-        self.assertIn("Fast support case intake", self.app)
-        self.assertIn("Full SpeechMind analysis", self.app)
+        self.assertIn("Transcription only (fast)", self.app)
+        self.assertIn("Full speech analysis", self.app)
+
+    def test_core_speech_analysis_is_primary_and_support_review_is_opt_in(self):
+        self.assertIn('page_title="SpeechMind | Speech Analysis"', self.app)
+        self.assertIn('st.subheader("2. Speech analysis")', self.app)
+        self.assertIn('st.markdown("#### Emotion signals")', self.app)
+        self.assertIn('"Also run optional customer-support conversation review"', self.app)
+        self.assertIn('value=False', self.app)
+        self.assertIn("if support_review_enabled:", self.app)
+        self.assertLess(
+            self.app.index("if support_review_enabled:"),
+            self.app.index("insights = analyze_conversation("),
+        )
+        self.assertNotIn('st.subheader("2. Call review")', self.app)
+
+    def test_analysis_errors_show_plain_language_without_stack_trace(self):
+        self.assertIn("Speech analysis could not be completed.", self.app)
+        self.assertIn('with st.expander("Technical error details"):', self.app)
+        self.assertNotIn("st.exception(error)", self.app)
 
 
 if __name__ == "__main__":

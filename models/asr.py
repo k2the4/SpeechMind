@@ -10,6 +10,7 @@ specialists.
 """
 
 import os
+import time
 import torch
 import whisper
 from transformers import AutoModel
@@ -29,6 +30,7 @@ from models.asr_routing import (
     srota_supports_duration,
     whisper_transcript_suggests_hinglish,
 )
+from utils.huggingface_cache import cached_model_snapshot
 
 WHISPER_MODEL = "small"
 INDIC_CONFORMER_MODEL = "ai4bharat/indic-conformer-600m-multilingual"
@@ -38,6 +40,7 @@ MIN_WHISPER_LANGUAGE_LOCK_SCORE = 0.70
 # High-confidence English is probed only when its Whisper transcript suggests
 # Hinglish. The detector score is not a calibrated probability.
 MIN_SROTA_PROBE_ENGLISH_SCORE = 0.90
+MAX_SROTA_ROUTED_SECONDS = 120.0
 INDIC_LANGUAGES = {
     "as": "Assamese", "bn": "Bengali", "brx": "Bodo", "doi": "Dogri",
     "gu": "Gujarati", "hi": "Hindi", "kn": "Kannada", "kok": "Konkani",
@@ -83,11 +86,19 @@ class SpeechRecognizer:
         self.model_name = f"openai/whisper-{WHISPER_MODEL}"
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         print(f"[ASR] Loading Whisper-{WHISPER_MODEL} for language identification...")
+        whisper_load_started = time.perf_counter()
         self.whisper = whisper.load_model(WHISPER_MODEL, device=str(self.device))
+        self.asr_model_initialization_seconds = round(
+            time.perf_counter() - whisper_load_started, 3
+        )
         self.indic_model = None
         self.indic_model_error = None
+        self.indic_model_initialization_seconds = 0.0
         self.srota_provider = None
         self.srota_provider_error = None
+        self._active_asr_timings = None
+        self._last_srota_attempt = {}
+        self._inside_srota_context_scout = False
         print(
             f"[ASR] Whisper loaded on {self.device}; "
             "IndicConformer remains lazy-loaded."
@@ -95,6 +106,7 @@ class SpeechRecognizer:
 
     def _detect_language(self, audio_numpy):
         """Return Whisper's primary-language guess and uncalibrated score."""
+        started = time.perf_counter()
         padded = whisper.pad_or_trim(audio_numpy)
         mel = whisper.log_mel_spectrogram(
             padded, n_mels=self.whisper.dims.n_mels
@@ -105,6 +117,12 @@ class SpeechRecognizer:
             str(code).lower().strip(): float(score)
             for code, score in probabilities.items()
         }
+        timing_name = (
+            "srota_context_language_detection_seconds"
+            if self._inside_srota_context_scout
+            else "language_detection_seconds"
+        )
+        self._add_asr_timing(timing_name, time.perf_counter() - started)
         return (
             str(language).lower().strip(),
             float(probabilities[language]),
@@ -118,12 +136,30 @@ class SpeechRecognizer:
             ) from self.indic_model_error
         if self.indic_model is None:
             print("[ASR] Loading IndicConformer-600M on demand...")
+            load_started = time.perf_counter()
             try:
                 self.indic_model = AutoModel.from_pretrained(
-                    INDIC_CONFORMER_MODEL, trust_remote_code=True
+                    INDIC_CONFORMER_MODEL,
+                    trust_remote_code=True,
+                    local_files_only=cached_model_snapshot(
+                        INDIC_CONFORMER_MODEL,
+                        (
+                            "config.json",
+                            "model_onnx.py",
+                            "assets/encoder.onnx",
+                            "assets/vocab.json",
+                        ),
+                    ) is not None,
                 )
                 self.indic_model.eval()
                 self.indic_model.to(self.device)
+                self.indic_model_initialization_seconds = round(
+                    time.perf_counter() - load_started, 3
+                )
+                self._add_asr_timing(
+                    "indic_model_initialization_seconds",
+                    self.indic_model_initialization_seconds,
+                )
             except Exception as error:
                 self.indic_model_error = error
                 raise
@@ -172,14 +208,18 @@ class SpeechRecognizer:
 
     def _infer_srota_context(self, audio_numpy):
         """Use an auto-detected Whisper tail pass to scout known English terms."""
-        context_info = infer_hinglish_context_from_audio_tail(
-            audio_numpy,
-            self.whisper,
-            sample_rate=16000,
-            tail_seconds=3.0,
-            language_detector=self._detect_language,
-            min_english_score=0.55,
-        )
+        self._inside_srota_context_scout = True
+        try:
+            context_info = infer_hinglish_context_from_audio_tail(
+                audio_numpy,
+                self.whisper,
+                sample_rate=16000,
+                tail_seconds=3.0,
+                language_detector=self._detect_language,
+                min_english_score=0.55,
+            )
+        finally:
+            self._inside_srota_context_scout = False
         if context_info["context"]:
             print(
                 "[ASR] Automatic Srota vocabulary context: "
@@ -206,6 +246,34 @@ class SpeechRecognizer:
 
     def _try_srota_code_switch(
         self, audio_numpy, language_score=None, primary_language=None,
+        probe_source="whisper_detection", context=None, context_source=None,
+    ):
+        started = time.perf_counter()
+        self._last_srota_attempt = {}
+        try:
+            return self._try_srota_code_switch_impl(
+                audio_numpy,
+                language_score=language_score,
+                primary_language=primary_language,
+                probe_source=probe_source,
+                context=context,
+                context_source=context_source,
+            )
+        finally:
+            elapsed = time.perf_counter() - started
+            self._add_asr_timing("srota_probe_seconds", elapsed)
+            attempt = self._last_srota_attempt
+            for source_key, timing_key in (
+                ("worker_initialization_seconds", "srota_model_initialization_seconds"),
+                ("inference_seconds", "srota_inference_seconds"),
+                ("worker_request_seconds", "srota_worker_request_seconds"),
+            ):
+                value = attempt.get(source_key)
+                if value is not None:
+                    self._add_asr_timing(timing_key, float(value))
+
+    def _try_srota_code_switch_impl(
+        self, audio_numpy, language_score=None, primary_language=None,
         probe_source="whisper_detection",
         context=None,
         context_source=None,
@@ -216,11 +284,11 @@ class SpeechRecognizer:
         if not srota_supports_duration(
             int(audio_numpy.size),
             sample_rate=16000,
-            max_seconds=SrotaASRProvider.MAX_CLIP_SECONDS,
+            max_seconds=MAX_SROTA_ROUTED_SECONDS,
         ):
             print(
-                "[ASR] Skipping Srota for this clip only: current worker limit "
-                "is 30 seconds. Existing specialist routing will handle it."
+                "[ASR] Skipping Srota for this clip only: router safety limit "
+                "is 120 seconds. Existing specialist routing will handle it."
             )
             return None
         try:
@@ -262,6 +330,14 @@ class SpeechRecognizer:
                 sample_rate=16000,
                 context=context or None,
             )
+            self._last_srota_attempt = {
+                "worker_initialization_seconds": result.get(
+                    "worker_initialization_seconds"
+                ),
+                "inference_seconds": result.get("inference_seconds"),
+                "worker_request_seconds": result.get("worker_request_seconds"),
+                "model": result.get("asr_model", SrotaASRProvider.MODEL_NAME),
+            }
             transcript = str(result.get("transcript") or "").strip()
             annotation = annotate_language_spans(transcript, primary_language)
             use_srota = srota_candidate_valid_for_route(
@@ -337,7 +413,8 @@ class SpeechRecognizer:
             return None
 
     def _decode_with_whisper(self, audio_numpy, language=None):
-        return self.whisper.transcribe(
+        started = time.perf_counter()
+        result = self.whisper.transcribe(
             audio_numpy,
             task="transcribe",
             language=language,
@@ -346,8 +423,63 @@ class SpeechRecognizer:
             beam_size=5,
             condition_on_previous_text=False,
         )
+        self._add_asr_timing(
+            "whisper_inference_seconds", time.perf_counter() - started
+        )
+        return result
 
     def transcribe(self, audio, language_hint=None, context=None) -> dict:
+        self._last_srota_attempt = {}
+        self._inside_srota_context_scout = False
+        self._active_asr_timings = {
+            "language_detection_seconds": 0.0,
+            "srota_context_language_detection_seconds": 0.0,
+            "srota_probe_seconds": 0.0,
+            "srota_model_initialization_seconds": 0.0,
+            "srota_inference_seconds": 0.0,
+            "srota_worker_request_seconds": 0.0,
+            "indic_model_initialization_seconds": 0.0,
+            "indic_inference_seconds": 0.0,
+            "whisper_inference_seconds": 0.0,
+        }
+        started = time.perf_counter()
+        try:
+            result = self._transcribe_impl(audio, language_hint, context)
+        except Exception:
+            self._active_asr_timings = None
+            raise
+        total_seconds = time.perf_counter() - started
+        timings = dict(self._active_asr_timings)
+        measured_stages = sum(
+            timings[key] for key in (
+                "language_detection_seconds",
+                "srota_probe_seconds",
+                "indic_model_initialization_seconds",
+                "indic_inference_seconds",
+                "whisper_inference_seconds",
+            )
+        )
+        timings["router_and_preparation_seconds"] = round(
+            max(0.0, total_seconds - measured_stages), 3
+        )
+        timings["total_seconds"] = round(total_seconds, 3)
+        timings["whisper_model_initialization_seconds"] = (
+            self.asr_model_initialization_seconds
+        )
+        timings = {key: round(float(value or 0.0), 3) for key, value in timings.items()}
+        result["asr_timing_breakdown"] = timings
+        if self._last_srota_attempt:
+            result["asr_srota_probe"] = dict(self._last_srota_attempt)
+        self._active_asr_timings = None
+        return result
+
+    def _add_asr_timing(self, name, seconds):
+        if self._active_asr_timings is not None:
+            self._active_asr_timings[name] = (
+                self._active_asr_timings.get(name, 0.0) + float(seconds)
+            )
+
+    def _transcribe_impl(self, audio, language_hint=None, context=None) -> dict:
         if isinstance(audio, torch.Tensor):
             audio_numpy = audio.detach().cpu().numpy()
         else:
@@ -379,6 +511,7 @@ class SpeechRecognizer:
         # language-detection pass, no 600M IndicConformer pass, and greedy
         # decoding. Keep opt-in until paired WER/CER checks confirm quality.
         if fast_asr_mode_enabled():
+            decode_started = time.perf_counter()
             whisper_result = self.whisper.transcribe(
                 audio_numpy,
                 task="transcribe",
@@ -387,6 +520,9 @@ class SpeechRecognizer:
                 verbose=False,
                 beam_size=1,
                 condition_on_previous_text=False,
+            )
+            self._add_asr_timing(
+                "whisper_inference_seconds", time.perf_counter() - decode_started
             )
             result = self._whisper_result(
                 whisper_result,
@@ -496,9 +632,12 @@ class SpeechRecognizer:
 
         if indic_language in INDIC_LANGUAGES and language_score >= MIN_INDIC_ROUTE_SCORE:
             print(f"[ASR] Detected {INDIC_LANGUAGES[indic_language]}; using IndicConformer.")
-            return self._indic_result_with_whisper_fallback(
+            result = self._indic_result_with_whisper_fallback(
                 audio_numpy, indic_language, language_detection_score=language_score
             )
+            if self._last_srota_attempt:
+                result["asr_srota_probe"] = dict(self._last_srota_attempt)
+            return result
 
         decode_language = (
             detected_language
@@ -555,8 +694,12 @@ class SpeechRecognizer:
         else:
             wav = torch.tensor(audio, dtype=torch.float32)
         wav = wav.squeeze().unsqueeze(0).to(self.device)
+        started = time.perf_counter()
         with torch.inference_mode():
             transcription = model(wav, language_code, "ctc")
+        self._add_asr_timing(
+            "indic_inference_seconds", time.perf_counter() - started
+        )
         if isinstance(transcription, (list, tuple)):
             transcription = transcription[0]
         return str(transcription).strip()

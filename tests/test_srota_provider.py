@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
+import os
 
 import numpy as np
 
@@ -200,6 +201,45 @@ class SrotaWorkerProtocolTests(unittest.TestCase):
                     "This is our thought about this image.",
                 )
                 self.assertEqual(translation["worker_response"]["count"], 3)
+            finally:
+                provider.close()
+
+    def test_cached_model_starts_worker_in_offline_hub_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cache = root / "hub"
+            snapshot = (
+                cache / "models--moorlee--qwen3-asr-0.6b-hinglish"
+                / "snapshots" / "cached-revision"
+            )
+            snapshot.mkdir(parents=True)
+            (snapshot / "config.json").write_text("{}", encoding="utf-8")
+            (snapshot / "model.safetensors").write_text("", encoding="utf-8")
+            script = root / "worker.py"
+            script.write_text(
+                "import json, os, sys\n"
+                "print(json.dumps({'ready': True}), flush=True)\n"
+                "for line in sys.stdin:\n"
+                " request = json.loads(line)\n"
+                " print(json.dumps({'ok': True, 'transcript': 'नमस्ते', 'hf_hub_offline': os.getenv('HF_HUB_OFFLINE'), 'transformers_offline': os.getenv('TRANSFORMERS_OFFLINE')}), flush=True)\n",
+                encoding="utf-8",
+            )
+            audio = root / "sample.wav"
+            audio.write_bytes(b"placeholder")
+            provider = SrotaASRProvider(
+                project_root=root,
+                startup_timeout=5,
+                request_timeout=5,
+                python_executable=sys.executable,
+                worker_script=script,
+            )
+            try:
+                with mock.patch.dict(os.environ, {"HF_HUB_CACHE": str(cache)}):
+                    result = provider.transcribe_file(audio)
+                self.assertEqual(result["worker_response"]["hf_hub_offline"], "1")
+                self.assertEqual(
+                    result["worker_response"]["transformers_offline"], "1"
+                )
             finally:
                 provider.close()
 
